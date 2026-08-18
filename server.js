@@ -73,6 +73,21 @@ async function getConnectedClient() {
   }
 }
 
+async function autoCleanBotHistory(activeClient, cleanBot) {
+  try {
+    await activeClient.invoke(
+      new Api.messages.DeleteHistory({
+        peer: cleanBot,
+        maxId: 0,
+        revoke: true,
+      })
+    )
+    console.log(` Automatically cleared chat history with @${cleanBot} to keep personal Telegram clean.`)
+  } catch (e) {
+    console.warn('AutoClean History warning:', e.message)
+  }
+}
+
 // GET Status / Health check
 app.get('/', (req, res) => {
   res.json({ status: 'ok', service: 'TeleMusic Telegram Engine 24/7' })
@@ -283,7 +298,7 @@ app.post('/api/telegram/search-bot', async (req, res) => {
   }
 })
 
-// STEP 2: HIGH-SPEED DIRECT BINARY MP3 STREAMING (audio/mpeg)
+// STEP 2: HIGH-SPEED DIRECT BINARY MP3 STREAMING WITH AUTOCLEAN CHAT HISTORY
 app.post('/api/telegram/select-track', async (req, res) => {
   try {
     const { option, bot = 'DeezerMusicBot' } = req.body
@@ -389,6 +404,9 @@ app.post('/api/telegram/select-track', async (req, res) => {
       chunkSize: 1024 * 1024,
     })
 
+    // Auto-clean bot chat history in background so user's Telegram chat stays 100% clean!
+    autoCleanBotHistory(activeClient, cleanBot)
+
     // Set Binary HTTP Response Headers
     res.setHeader('Content-Type', 'audio/mpeg')
     res.setHeader('Content-Length', buffer.length)
@@ -398,7 +416,7 @@ app.post('/api/telegram/select-track', async (req, res) => {
       res.setHeader('X-Cover-Base64', base64Cover)
     }
 
-    // Send raw binary MP3 stream directly! (0% JSON overhead)
+    // Send raw binary MP3 stream directly!
     res.send(buffer)
   } catch (err) {
     console.error('Select Track Error:', err)
