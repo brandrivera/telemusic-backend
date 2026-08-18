@@ -283,7 +283,7 @@ app.post('/api/telegram/search-bot', async (req, res) => {
   }
 })
 
-// STEP 2: Trigger Telegram Bot Inline Callback Button / Text Selection -> Extract Album Art & Audio with MAXIMUM 8 PARALLEL WORKERS & 1MB CHUNKS
+// STEP 2: HIGH-SPEED DIRECT BINARY MP3 STREAMING (audio/mpeg)
 app.post('/api/telegram/select-track', async (req, res) => {
   try {
     const { option, bot = 'DeezerMusicBot' } = req.body
@@ -296,7 +296,6 @@ app.post('/api/telegram/select-track', async (req, res) => {
 
     const cleanBot = bot.replace('@', '')
 
-    // Get current highest message ID in bot chat before triggering action
     let maxInitialMsgId = 0
     try {
       const existingMsgs = await activeClient.getMessages(cleanBot, { limit: 5 })
@@ -328,7 +327,7 @@ app.post('/api/telegram/select-track', async (req, res) => {
       await activeClient.sendMessage(cleanBot, { message: option.title || option.command })
     }
 
-    // Poll strictly for NEW incoming MP3 file document response from @DeezerMusicBot
+    // Poll for media message
     const startTime = Date.now()
     let targetMediaMsg = null
 
@@ -351,12 +350,9 @@ app.post('/api/telegram/select-track', async (req, res) => {
       return res.status(404).json({ error: `El bot @${cleanBot} no envió el archivo MP3 correspondiente a la opción elegida.` })
     }
 
-    // Extract MP3 metadata and Album Art Thumbnail from Telegram Message
     let title = option.title || 'Canción de Telegram'
     let artist = `@${cleanBot}`
-    let album = 'Álbum Telegram'
-    let duration = 0
-    let base64Cover = null
+    let base64Cover = ''
 
     const doc = targetMediaMsg.media.document
     if (doc) {
@@ -365,7 +361,6 @@ app.post('/api/telegram/select-track', async (req, res) => {
           if (attr instanceof Api.DocumentAttributeAudio) {
             if (attr.title) title = attr.title
             if (attr.performer) artist = attr.performer
-            if (attr.duration) duration = attr.duration
           } else if (attr instanceof Api.DocumentAttributeFilename) {
             if (!title || title === 'Canción de Telegram') {
               title = attr.fileName.replace(/\.mp3$/i, '')
@@ -374,12 +369,11 @@ app.post('/api/telegram/select-track', async (req, res) => {
         }
       }
 
-      // Download album art thumbnail if provided by @DeezerMusicBot
       if (doc.thumbs && doc.thumbs.length > 0) {
         try {
           const thumbBuffer = await activeClient.downloadMedia(doc.thumbs[0])
           if (thumbBuffer) {
-            base64Cover = `data:image/jpeg;base64,${thumbBuffer.toString('base64')}`
+            base64Cover = thumbBuffer.toString('base64')
           }
         } catch (thumbErr) {
           console.warn('Thumbnail download warning:', thumbErr.message)
@@ -387,29 +381,25 @@ app.post('/api/telegram/select-track', async (req, res) => {
       }
     }
 
-    console.log(` Downloading chosen full MP3 "${title}" (${artist}) from @${cleanBot} using MAXIMUM 8 parallel workers & 1MB chunks...`)
+    console.log(` Streaming raw binary MP3 "${title}" (${artist}) to client...`)
     
-    // MAXIMUM BANDWIDTH ULTRA-FAST DOWNLOAD: 8 WORKERS & 1MB CHUNKS
+    // Download binary audio buffer using 8 parallel workers
     const buffer = await activeClient.downloadMedia(targetMediaMsg.media, {
       workers: 8,
       chunkSize: 1024 * 1024,
     })
-    
-    const base64Audio = buffer.toString('base64')
 
-    res.json({
-      success: true,
-      song: {
-        title,
-        artist,
-        album,
-        duration,
-        base64Audio,
-        base64Cover,
-        mimeType: 'audio/mp3',
-        source: 'telegram',
-      },
-    })
+    // Set Binary HTTP Response Headers
+    res.setHeader('Content-Type', 'audio/mpeg')
+    res.setHeader('Content-Length', buffer.length)
+    res.setHeader('X-Song-Title', encodeURIComponent(title))
+    res.setHeader('X-Song-Artist', encodeURIComponent(artist))
+    if (base64Cover) {
+      res.setHeader('X-Cover-Base64', base64Cover)
+    }
+
+    // Send raw binary MP3 stream directly! (0% JSON overhead)
+    res.send(buffer)
   } catch (err) {
     console.error('Select Track Error:', err)
     res.status(500).json({ error: err.message || 'Error al descargar la opción seleccionada del bot.' })
