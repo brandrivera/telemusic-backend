@@ -201,8 +201,8 @@ app.post('/api/telegram/search-bot', async (req, res) => {
     const startTime = Date.now()
     let responseMsg = null
 
-    while (Date.now() - startTime < 30000) {
-      await new Promise((r) => setTimeout(r, 1200))
+    while (Date.now() - startTime < 35000) {
+      await new Promise((r) => setTimeout(r, 1000))
       const messages = await activeClient.getMessages(cleanBot, { limit: 5 })
       for (const msg of messages) {
         if (msg.id > sentMsg.id && !msg.out) {
@@ -283,7 +283,7 @@ app.post('/api/telegram/search-bot', async (req, res) => {
   }
 })
 
-// STEP 2: Trigger Telegram Bot Inline Callback Button / Text Selection -> Extract Album Art & Audio
+// STEP 2: Trigger Telegram Bot Inline Callback Button / Text Selection -> Extract Album Art & Audio with MAXIMUM 8 PARALLEL WORKERS & 1MB CHUNKS
 app.post('/api/telegram/select-track', async (req, res) => {
   try {
     const { option, bot = 'DeezerMusicBot' } = req.body
@@ -333,7 +333,7 @@ app.post('/api/telegram/select-track', async (req, res) => {
     let targetMediaMsg = null
 
     while (Date.now() - startTime < 45000) {
-      await new Promise((r) => setTimeout(r, 1500))
+      await new Promise((r) => setTimeout(r, 1000))
 
       const messages = await activeClient.getMessages(cleanBot, { limit: 8 })
       for (const msg of messages) {
@@ -387,8 +387,14 @@ app.post('/api/telegram/select-track', async (req, res) => {
       }
     }
 
-    console.log(` Downloading chosen full MP3 "${title}" (${artist}) from @${cleanBot}...`)
-    const buffer = await activeClient.downloadMedia(targetMediaMsg.media)
+    console.log(` Downloading chosen full MP3 "${title}" (${artist}) from @${cleanBot} using MAXIMUM 8 parallel workers & 1MB chunks...`)
+    
+    // MAXIMUM BANDWIDTH ULTRA-FAST DOWNLOAD: 8 WORKERS & 1MB CHUNKS
+    const buffer = await activeClient.downloadMedia(targetMediaMsg.media, {
+      workers: 8,
+      chunkSize: 1024 * 1024,
+    })
+    
     const base64Audio = buffer.toString('base64')
 
     res.json({
