@@ -13,7 +13,6 @@ const PORT = process.env.PORT || 3002
 const HOST = '0.0.0.0'
 const SESSION_FILE = path.join(process.cwd(), 'telegram_session.json')
 
-let client = null
 let currentAuthSession = null
 
 function loadSavedConfig() {
@@ -33,64 +32,37 @@ function loadSavedConfig() {
     console.error('Error loading config file:', e)
   }
   return {
-    session: '1AQAOMTQ5LjE1NC4xNzUuNTMBuwxKmVuP/85BJfWj5ZGYnOq/QAj2Df/KNH1jla/fMdC8lKfe10YVt4yNrLN6t7HIeFH/xz2oQsMGwc01gpgvZlflNrm/JO//nUu14bR5Uu3/3xTiMvQvNdqG3Tl+vn3i5Rtpo3rehqDFmh7F/rjNU/8jbzWP7MOCOjB9gwSykHMcZhcFBilBo0HtmXpsuotSkI/mmeXWQeX3PDcZxXP3s/e+o3Cbn6o/+M9hG8ypXMASS6ISpIa3NiGuxmOgS8oUVS8sX6nlCVHcwgXNcqwyShYxGUP/7GXHEAT+k00ysVNwMBriTbffFHsTEQ8e+muZ6eJFGXg2Ps1YhP49vGyoMKw=',
+    session: '',
     apiId: 33669009,
     apiHash: '175954370e4f04ccabc3bc6fa2241e3c',
   }
 }
 
-function saveSavedConfig(data) {
-  try {
-    fs.writeFileSync(SESSION_FILE, JSON.stringify(data, null, 2), 'utf8')
-  } catch (e) {
-    console.error('Error saving config file:', e)
-  }
-}
-
-async function getConnectedClient() {
+async function getConnectedClient(customSessionStr) {
   const config = loadSavedConfig()
-  if (!config.session || !config.apiId || !config.apiHash) {
+  const targetSessionStr = customSessionStr || config.session
+
+  if (!targetSessionStr || !config.apiId || !config.apiHash) {
     return null
   }
 
-  if (client && client.connected) {
-    return client
-  }
-
-  const stringSession = new StringSession(config.session)
-  client = new TelegramClient(stringSession, Number(config.apiId), config.apiHash, {
+  const stringSession = new StringSession(targetSessionStr)
+  const client = new TelegramClient(stringSession, Number(config.apiId), config.apiHash, {
     connectionRetries: 5,
   })
 
   try {
     await client.connect()
-    console.log(' Connected to Telegram MTProto Client via TCP.')
     return client
   } catch (e) {
-    console.error(' Failed to connect Telegram client:', e)
-    client = null
+    console.error(' Failed to connect Telegram client for session:', e)
     return null
-  }
-}
-
-async function autoCleanBotHistory(activeClient, cleanBot) {
-  try {
-    await activeClient.invoke(
-      new Api.messages.DeleteHistory({
-        peer: cleanBot,
-        maxId: 0,
-        revoke: true,
-      })
-    )
-    console.log(` Automatically cleared chat history with @${cleanBot} to keep personal Telegram clean.`)
-  } catch (e) {
-    console.warn('AutoClean History warning:', e.message)
   }
 }
 
 // GET Status / Health check
 app.get('/', (req, res) => {
-  res.json({ status: 'ok', service: 'TeleMusic Telegram Engine 24/7' })
+  res.json({ status: 'ok', service: 'TeleMusic Telegram Engine 24/7 Multi-Tenant' })
 })
 
 app.get('/api/telegram/status', async (req, res) => {
@@ -105,24 +77,20 @@ app.get('/api/telegram/status', async (req, res) => {
 // POST Start Auth Flow (Send SMS Code)
 app.post('/api/telegram/send-code', async (req, res) => {
   try {
-    const { phone, apiId, apiHash } = req.body
-    if (!phone || !apiId || !apiHash) {
-      return res.status(400).json({ error: 'Se requiere Número de teléfono, API ID y API Hash de my.telegram.org.' })
+    const { phone, apiId = 33669009, apiHash = '175954370e4f04ccabc3bc6fa2241e3c' } = req.body
+    if (!phone) {
+      return res.status(400).json({ error: 'Se requiere Número de teléfono.' })
     }
 
     const numApiId = Number(apiId)
-    if (isNaN(numApiId)) {
-      return res.status(400).json({ error: 'API ID debe ser un número válido.' })
-    }
-
     const stringSession = new StringSession('')
-    client = new TelegramClient(stringSession, numApiId, apiHash, {
+    const authClient = new TelegramClient(stringSession, numApiId, apiHash, {
       connectionRetries: 5,
     })
 
-    await client.connect()
+    await authClient.connect()
 
-    const result = await client.invoke(
+    const result = await authClient.invoke(
       new Api.auth.SendCode({
         phoneNumber: phone.trim(),
         apiId: numApiId,
@@ -136,6 +104,7 @@ app.post('/api/telegram/send-code', async (req, res) => {
       phoneCodeHash: result.phoneCodeHash,
       apiId: numApiId,
       apiHash: apiHash.trim(),
+      authClient,
     }
 
     res.json({ success: true, message: 'Código enviado a tu app de Telegram / SMS.' })
@@ -145,7 +114,7 @@ app.post('/api/telegram/send-code', async (req, res) => {
   }
 })
 
-// POST Verify Code
+// POST Verify Code & Return Individual User String Session
 app.post('/api/telegram/verify-code', async (req, res) => {
   try {
     const { code, password } = req.body
@@ -153,12 +122,14 @@ app.post('/api/telegram/verify-code', async (req, res) => {
       return res.status(400).json({ error: 'Código de verificación requerido' })
     }
 
-    if (!currentAuthSession || !client) {
+    if (!currentAuthSession || !currentAuthSession.authClient) {
       return res.status(400).json({ error: 'Sesión de autenticación no iniciada' })
     }
 
+    const authClient = currentAuthSession.authClient
+
     try {
-      await client.invoke(
+      await authClient.invoke(
         new Api.auth.SignIn({
           phoneNumber: currentAuthSession.phone,
           phoneCodeHash: currentAuthSession.phoneCodeHash,
@@ -170,7 +141,7 @@ app.post('/api/telegram/verify-code', async (req, res) => {
         if (!password) {
           return res.status(401).json({ requires2FA: true, error: 'Se requiere contraseña de 2 Pasos (2FA)' })
         }
-        await client.signInWithPassword(
+        await authClient.signInWithPassword(
           {
             apiId: currentAuthSession.apiId,
             apiHash: currentAuthSession.apiHash,
@@ -182,29 +153,27 @@ app.post('/api/telegram/verify-code', async (req, res) => {
       }
     }
 
-    const savedSessionStr = client.session.save()
-    saveSavedConfig({
-      session: savedSessionStr,
-      apiId: currentAuthSession.apiId,
-      apiHash: currentAuthSession.apiHash,
-    })
+    const userSessionStr = authClient.session.save()
+    currentAuthSession = null
 
-    res.json({ success: true, isConnected: true })
+    res.json({ success: true, isConnected: true, session: userSessionStr })
   } catch (err) {
     console.error('Verify error:', err)
     res.status(400).json({ error: err.errorMessage || err.message || 'Código incorrecto' })
   }
 })
 
-// STEP 1: Search @DeezerMusicBot in Telegram and extract Callback Buttons + Text options
+// STEP 1: Search @DeezerMusicBot using user's individual session header
 app.post('/api/telegram/search-bot', async (req, res) => {
   try {
-    const { query, bot = 'DeezerMusicBot' } = req.body
+    const { query, bot = 'DeezerMusicBot', userSession } = req.body
+    const customSession = req.headers['x-telegram-session'] || userSession
+
     if (!query) return res.status(400).json({ error: 'Consulta de búsqueda requerida' })
 
-    const activeClient = await getConnectedClient()
+    const activeClient = await getConnectedClient(customSession)
     if (!activeClient || !activeClient.connected) {
-      return res.status(401).json({ error: 'Debes conectar tu cuenta de Telegram primero.' })
+      return res.status(401).json({ error: 'Debes conectar tu cuenta de Telegram primero en la pestaña Mi Cuenta.' })
     }
 
     const cleanBot = bot.replace('@', '')
@@ -212,7 +181,6 @@ app.post('/api/telegram/search-bot', async (req, res) => {
 
     const sentMsg = await activeClient.sendMessage(cleanBot, { message: query })
 
-    // Poll for search results message from @DeezerMusicBot
     const startTime = Date.now()
     let responseMsg = null
 
@@ -236,7 +204,6 @@ app.post('/api/telegram/search-bot', async (req, res) => {
     const results = []
     let btnIndex = 1
 
-    // 1. Extract Inline Keyboard Buttons
     if (responseMsg.replyMarkup && responseMsg.replyMarkup.rows) {
       for (const row of responseMsg.replyMarkup.rows) {
         if (row.buttons) {
@@ -262,7 +229,6 @@ app.post('/api/telegram/search-bot', async (req, res) => {
       }
     }
 
-    // 2. Parse text lines if no inline buttons were found
     if (results.length === 0) {
       const lines = botText.split('\n')
       for (const line of lines) {
@@ -284,8 +250,6 @@ app.post('/api/telegram/search-bot', async (req, res) => {
       }
     }
 
-    console.log(`Parsed ${results.length} interactive options from @${cleanBot}'s reply.`)
-
     res.json({
       success: true,
       botName: `@${cleanBot}`,
@@ -298,13 +262,15 @@ app.post('/api/telegram/search-bot', async (req, res) => {
   }
 })
 
-// STEP 2: HIGH-SPEED DIRECT BINARY MP3 STREAMING WITH AUTOCLEAN CHAT HISTORY
+// STEP 2: HIGH-SPEED DIRECT BINARY MP3 STREAMING USING INDIVIDUAL USER SESSION
 app.post('/api/telegram/select-track', async (req, res) => {
   try {
-    const { option, bot = 'DeezerMusicBot' } = req.body
+    const { option, bot = 'DeezerMusicBot', userSession } = req.body
+    const customSession = req.headers['x-telegram-session'] || userSession
+
     if (!option) return res.status(400).json({ error: 'Opción de selección requerida' })
 
-    const activeClient = await getConnectedClient()
+    const activeClient = await getConnectedClient(customSession)
     if (!activeClient || !activeClient.connected) {
       return res.status(401).json({ error: 'Debes conectar tu cuenta de Telegram primero.' })
     }
@@ -322,9 +288,7 @@ app.post('/api/telegram/select-track', async (req, res) => {
     }
 
     if (option.callbackDataHex && option.botMsgId) {
-      console.log(`Triggering Callback Button on Msg ${option.botMsgId}...`)
       const buttonDataBuffer = Buffer.from(option.callbackDataHex, 'hex')
-
       try {
         await activeClient.invoke(
           new Api.messages.GetBotCallbackAnswer({
@@ -334,15 +298,12 @@ app.post('/api/telegram/select-track', async (req, res) => {
           })
         )
       } catch (cbErr) {
-        console.warn('Callback Answer Warning (fallback to message query):', cbErr.message)
         await activeClient.sendMessage(cleanBot, { message: option.title || option.command })
       }
     } else {
-      console.log(`Sending selection text "${option.title || option.command}" to @${cleanBot}...`)
       await activeClient.sendMessage(cleanBot, { message: option.title || option.command })
     }
 
-    // Poll for media message
     const startTime = Date.now()
     let targetMediaMsg = null
 
@@ -396,18 +357,11 @@ app.post('/api/telegram/select-track', async (req, res) => {
       }
     }
 
-    console.log(` Streaming raw binary MP3 "${title}" (${artist}) to client...`)
-    
-    // Download binary audio buffer using 8 parallel workers
     const buffer = await activeClient.downloadMedia(targetMediaMsg.media, {
       workers: 8,
       chunkSize: 1024 * 1024,
     })
 
-    // Auto-clean bot chat history in background so user's Telegram chat stays 100% clean!
-    autoCleanBotHistory(activeClient, cleanBot)
-
-    // Set Binary HTTP Response Headers
     res.setHeader('Content-Type', 'audio/mpeg')
     res.setHeader('Content-Length', buffer.length)
     res.setHeader('X-Song-Title', encodeURIComponent(title))
@@ -416,7 +370,6 @@ app.post('/api/telegram/select-track', async (req, res) => {
       res.setHeader('X-Cover-Base64', base64Cover)
     }
 
-    // Send raw binary MP3 stream directly!
     res.send(buffer)
   } catch (err) {
     console.error('Select Track Error:', err)
@@ -427,11 +380,6 @@ app.post('/api/telegram/select-track', async (req, res) => {
 // POST Logout
 app.post('/api/telegram/logout', async (req, res) => {
   try {
-    if (client) {
-      await client.disconnect()
-      client = null
-    }
-    saveSavedConfig({ session: '', apiId: 0, apiHash: '' })
     res.json({ success: true })
   } catch (e) {
     res.status(500).json({ error: e.message })
